@@ -1,13 +1,10 @@
 import { supabase } from '../supabaseClient'
 
-// Muestra el corte de la carga MÁS RECIENTE (por cuándo se subió el archivo),
-// no el de fecha_corte más alta. Así el dashboard siempre refleja lo último
-// que subiste, sin importar qué fecha traiga ese Excel.
 export async function getLatestCorte() {
   const { data, error } = await supabase
-    .from('vac_uploads')
+    .from('vac_snapshots')
     .select('fecha_corte')
-    .order('created_at', { ascending: false })
+    .order('fecha_corte', { ascending: false })
     .limit(1)
   if (error) throw error
   return data?.[0]?.fecha_corte || null
@@ -21,7 +18,7 @@ export async function getCorteData(fechaCorte) {
     .select(`
       saldo_actual, dias_tomados, saldo_proyectado_diciembre, diferencia,
       colaborador_id,
-      vac_colaboradores ( id, nombre, cedula, verificado, cargo, unidad_organizativa, bp_responsable, jefe_directo, ciudad, region )
+      vac_colaboradores ( id, nombre, cedula, verificado, cargo, unidad_organizativa, bp_responsable )
     `)
     .eq('fecha_corte', fechaCorte)
   if (error) throw error
