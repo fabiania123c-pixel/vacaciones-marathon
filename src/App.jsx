@@ -7,7 +7,6 @@ import Upload from './pages/Upload'
 import Dashboard from './pages/Dashboard'
 import GastoVentaDashboard from './pages/GastoVentaDashboard'
 import GastoVentaUpload from './pages/GastoVentaUpload'
-import RequireGastoVentaAccess from './components/RequireGastoVentaAccess'
 import MedidasCambio from './pages/MedidasCambio'
 import RequireMedidasCambioAccess from './components/RequireMedidasCambioAccess'
 import Sidebar from './components/Sidebar'
@@ -33,10 +32,7 @@ export default function App() {
             <Route path="/" element={<Home />} />
             <Route path="/vacaciones" element={<Dashboard />} />
             <Route path="/vacaciones/upload" element={<Upload />} />
-            <Route
-              path="/gasto-venta"
-              element={<RequireGastoVentaAccess><GastoVentaDashboard /></RequireGastoVentaAccess>}
-            />
+            <Route path="/gasto-venta" element={<GastoVentaDashboard />} />
             <Route path="/gasto-venta/upload" element={<GastoVentaUpload />} />
             <Route
               path="/medidas-cambio"
