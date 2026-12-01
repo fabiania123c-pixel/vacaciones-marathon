@@ -111,6 +111,17 @@ export async function actualizarMedida(id, patch) {
   if (error) throw error
 }
 
+export async function vaciarLote(loteId) {
+  const { error } = await supabase.from('mc_medidas').delete().eq('lote_id', loteId)
+  if (error) throw error
+}
+
+export async function eliminarLote(id) {
+  // las medidas del lote se borran solas (on delete cascade)
+  const { error } = await supabase.from('mc_lotes').delete().eq('id', id)
+  if (error) throw error
+}
+
 export async function eliminarMedida(id) {
   const { error } = await supabase.from('mc_medidas').delete().eq('id', id)
   if (error) throw error

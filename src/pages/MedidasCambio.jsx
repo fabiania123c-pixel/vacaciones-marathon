@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { supabase } from '../supabaseClient'
 import { parseHCFile, normCedula } from '../lib/parserHC'
 import {
@@ -9,6 +10,7 @@ import {
 import {
   getHCVigente, subirHC, listarLotes, crearLote, actualizarLote,
   listarMedidas, agregarMedida, agregarMedidas, actualizarMedida, eliminarMedida,
+  vaciarLote, eliminarLote,
 } from '../lib/queriesMedidasCambio'
 
 const MOTIVOS = [
@@ -275,6 +277,32 @@ export default function MedidasCambio() {
     } catch (e) { setError(e.message) }
   }
 
+  async function onVaciarLote() {
+    if (!lote || !medidas.length) return
+    if (!window.confirm(`¿Vaciar "${lote.nombre || fmt(lote.fecha_efectiva)}"? Se quitan las ${medidas.length} personas del lote para empezar de cero. El lote y su fecha se mantienen.`)) return
+    try {
+      await vaciarLote(lote.id)
+      setMedidas([])
+      setAutoSet(new Set())
+      setPegadoMsg(null)
+      setAviso(null)
+    } catch (e) { setError(e.message) }
+  }
+
+  async function onEliminarLote() {
+    if (!lote) return
+    if (!window.confirm(`¿Eliminar el lote "${lote.nombre || fmt(lote.fecha_efectiva)}" completo, con sus ${medidas.length} personas? No se puede deshacer.`)) return
+    try {
+      await eliminarLote(lote.id)
+      const restantes = lotes.filter((l) => l.id !== lote.id)
+      setLotes(restantes)
+      setLoteId(restantes.length ? restantes[0].id : null)
+      setAutoSet(new Set())
+      setPegadoMsg(null)
+      setAviso(null)
+    } catch (e) { setError(e.message) }
+  }
+
   // ── Export ──────────────────────────────────────────────────────────────
   function descargar() {
     if (!lote || !medidas.length || !hc.carga) return
@@ -295,6 +323,7 @@ export default function MedidasCambio() {
           <h1 style={{ fontSize: 30 }}>Medidas de cambio</h1>
         </div>
         <div className="navlinks">
+          <Link to="/">← Volver al panel</Link>
           <button className="btn" onClick={() => supabase.auth.signOut()}>Salir</button>
         </div>
       </div>
@@ -366,7 +395,10 @@ export default function MedidasCambio() {
               </>
             )}
             {!mostrarNuevoLote ? (
-              <button className="btn" onClick={() => setMostrarNuevoLote(true)}>+ Nuevo lote</button>
+              <>
+                <button className="btn" onClick={() => setMostrarNuevoLote(true)}>+ Nuevo lote</button>
+                {lote && <button className="btn" onClick={onEliminarLote}>Eliminar lote</button>}
+              </>
             ) : (
               <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
                 <input type="date" value={nuevoLoteFecha} style={{ ...inp, width: 'auto' }} onChange={(e) => setNuevoLoteFecha(e.target.value)} />
@@ -441,7 +473,10 @@ export default function MedidasCambio() {
                     Borde azul punteado = lo llenó el sistema solo. Puedes cambiarlo.
                   </div>
                 )}
-                <button className="btn btn-primary" style={{ marginLeft: 'auto' }} onClick={descargar} disabled={!medidas.length}>
+                <button className="btn" style={{ marginLeft: 'auto' }} onClick={onVaciarLote} disabled={!medidas.length}>
+                  Vaciar lote
+                </button>
+                <button className="btn btn-primary" onClick={descargar} disabled={!medidas.length}>
                   Descargar Excel
                 </button>
               </div>
