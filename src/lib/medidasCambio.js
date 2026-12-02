@@ -125,6 +125,96 @@ export function filaDesdePegado(item, idx) {
 //    lote (la persona que se va). Así lo escriben hoy en los cambios reales:
 //    primer nombre + primer apellido. Si la posición no está en el HC no hay
 //    de dónde sacar el nombre, y no se propone nada.
+// ── Subir el Excel grande de Medidas de Cambio ────────────────────────────
+// Lee la hoja de cambios por NOMBRE de encabezado (no por letra de columna).
+// De cada fila toma lo que Sandy digitó (cédula, status, No. Posición 2, OBS.,
+// vigencia, motivo, observación). Lo demás (A–H y posición nueva/centro/ciudad)
+// se recalcula con el HC de la app; los valores del archivo solo sirven de
+// respaldo si la cédula o la posición no están en el HC.
+const claveEnc = (s) => sinAcentos(s).replace(/[.]/g, '').replace(/\s+/g, ' ').trim()
+const limpio = (v) => (v == null ? '' : String(v).trim())
+
+const COLUMNAS_CAMBIOS = {
+  region: 'REGION', cedula: 'CEDULA', nombre: 'NOMBRE', nro_personal: 'NO PERSONAL',
+  nro_posicion: 'NO POSICION', posicion: 'POSICION', centro_actual: 'CENTRO DE OPERACION ACTUAL',
+  status: 'STATUS VACANTE', pos2: 'NO POSICION 2', obs_posicion: 'OBS POSICION',
+  posicion_nueva: 'POSICION NUEVA', vigencia: 'VIGENCIA POSICION',
+  centro_nuevo: 'CENTRO DE OPERACION NUEVO', ciudad: 'CIUDAD',
+  motivo: 'MOTIVO DE MEDIDA', observacion: 'OBSERVACION',
+}
+
+function ubicarHojaCambios(wb) {
+  const candidatas = [...wb.SheetNames].sort((a, b) => (/CAMBIO/i.test(b) ? 1 : 0) - (/CAMBIO/i.test(a) ? 1 : 0))
+  for (const nombre of candidatas) {
+    const filas = XLSX.utils.sheet_to_json(wb.Sheets[nombre], { header: 1, defval: '', raw: true })
+    for (let i = 0; i < Math.min(filas.length, 12); i++) {
+      const claves = filas[i].map(claveEnc)
+      if (claves.includes('CEDULA') && claves.includes('NO POSICION 2')) return { nombre, filas, filaEnc: i, claves }
+    }
+  }
+  return null
+}
+
+export function parsearLibroCambios(wb) {
+  const hoja = ubicarHojaCambios(wb)
+  if (!hoja) return null
+  const col = {}
+  for (const [campo, enc] of Object.entries(COLUMNAS_CAMBIOS)) col[campo] = hoja.claves.indexOf(enc)
+  const val = (r, campo) => (col[campo] >= 0 ? limpio(r[col[campo]]) : '')
+
+  const filas = [], ignoradas = [], repetidasEnArchivo = []
+  const vistas = new Map()
+  for (let i = hoja.filaEnc + 1; i < hoja.filas.length; i++) {
+    const r = hoja.filas[i]
+    const crudo = val(r, 'cedula').replace(/\s+/g, '')
+    if (!crudo) continue // fila vacía de la plantilla
+    const nroFila = i + 1
+    if (!/^\d{9,13}$/.test(crudo)) { ignoradas.push({ fila: nroFila, texto: crudo }); continue }
+    const cedula = normCedula(crudo)
+    if (vistas.has(cedula)) { repetidasEnArchivo.push({ fila: nroFila, cedula, primera: vistas.get(cedula) }); continue }
+    vistas.set(cedula, nroFila)
+    filas.push({
+      fila: nroFila,
+      cedula,
+      pos2: normPosicion(val(r, 'pos2')),
+      status: normalizarStatus(val(r, 'status')),
+      motivo: val(r, 'motivo'),
+      observacion: val(r, 'observacion'),
+      obs_posicion: val(r, 'obs_posicion'),
+      vigencia: val(r, 'vigencia'),
+      respaldo: {
+        region: val(r, 'region'), nombre: val(r, 'nombre'), nro_personal: val(r, 'nro_personal'),
+        nro_posicion: normPosicion(val(r, 'nro_posicion')), posicion: val(r, 'posicion'),
+        centro_actual: val(r, 'centro_actual'), posicion_nueva: val(r, 'posicion_nueva'),
+        centro_nuevo: val(r, 'centro_nuevo'), ciudad: val(r, 'ciudad'),
+      },
+    })
+  }
+  return { hoja: hoja.nombre, filas, ignoradas, repetidasEnArchivo }
+}
+
+export async function parsearArchivoCambios(file) {
+  const buf = await file.arrayBuffer()
+  const wb = XLSX.read(buf, { type: 'array' })
+  return parsearLibroCambios(wb)
+}
+
+export function filaDesdeArchivo(item, idx) {
+  const fila = filaDesdePegado(item, idx)
+  const r = item.respaldo || {}
+  // El HC manda; el archivo solo rellena lo que el HC no trae (cédula fuera del HC,
+  // o personas de temporada sin No. de personal / posición en el HC).
+  for (const k of ['region', 'nombre', 'nro_personal', 'nro_posicion', 'posicion', 'centro_actual']) {
+    if (!fila[k] && r[k]) fila[k] = r[k]
+  }
+  if (item.pos2) {
+    for (const k of ['posicion_nueva', 'centro_nuevo', 'ciudad']) if (!fila[k] && r[k]) fila[k] = r[k]
+  }
+  if (item.obs_posicion) fila.obs_posicion = item.obs_posicion
+  if (item.vigencia) fila.vigencia_posicion = item.vigencia
+  return fila
+}
+
 export function nombreCorto(nombre) {
   const t = String(nombre || '').trim().split(/\s+/).filter(Boolean)
   if (t.length >= 4) return `${t[0]} ${t[2]}`

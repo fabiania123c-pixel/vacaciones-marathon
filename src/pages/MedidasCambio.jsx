@@ -6,6 +6,7 @@ import {
   buildIndex, buscarPersona, buscarPosicion, datosActuales, datosPosicionNueva,
   validarLote, resumenAlertas, descargarExcel, STATUS_OPCIONES,
   parsearPegado, filaDesdePegado, aplicarAutomaticos,
+  parsearArchivoCambios, filaDesdeArchivo,
 } from '../lib/medidasCambio'
 import {
   getHCVigente, subirHC, listarLotes, crearLote, actualizarLote,
@@ -67,6 +68,7 @@ export default function MedidasCambio() {
   const [pegado, setPegado] = useState('')
   const [pegadoMsg, setPegadoMsg] = useState(null) // { texto, tipo: 'ok' | 'warn' }
   const [autoSet, setAutoSet] = useState(() => new Set()) // "idMedida:campo"
+  const [subiendoArchivo, setSubiendoArchivo] = useState(false)
 
   const idx = useMemo(() => buildIndex(hc.rows), [hc.rows])
   const alertas = useMemo(() => validarLote(medidas, idx), [medidas, idx])
@@ -234,6 +236,34 @@ export default function MedidasCambio() {
   }
 
   // Pegar varias personas a la vez desde Excel.
+  // Agrega varias personas de una vez (lista pegada o archivo completo) y resume qué pasó.
+  async function agregarItems(items, filaFn, { lineasMalas = 0, repetidasArchivo = 0, etiquetaMalas = 'líneas sin cédula válida' } = {}) {
+    const ya = new Set(medidas.map((m) => normCedula(m.cedula)))
+    const nuevas = []
+    let yaEstaban = 0
+    for (const it of items) {
+      if (ya.has(it.cedula)) { yaEstaban++; continue }
+      ya.add(it.cedula)
+      nuevas.push({ orden: medidas.length + nuevas.length, ...filaFn(it, idx) })
+    }
+    if (!nuevas.length) {
+      setPegadoMsg({ texto: 'Todas esas cédulas ya estaban en el lote.', tipo: 'warn' })
+      return false
+    }
+    const creadas = await agregarMedidas(lote.id, nuevas)
+    const r = conAutomaticos([...medidas, ...creadas])
+    setMedidas(r.lista)
+    const sinHC = creadas.filter((m) => !buscarPersona(idx, m.cedula)).length
+    const partes = [`Se agregaron ${creadas.length} ${creadas.length === 1 ? 'persona' : 'personas'}.`]
+    if (yaEstaban) partes.push(`${yaEstaban} ya estaban en el lote: no se repitieron.`)
+    if (repetidasArchivo) partes.push(`${repetidasArchivo} cédula${repetidasArchivo === 1 ? '' : 's'} repetida${repetidasArchivo === 1 ? '' : 's'} dentro del archivo: se usó solo la primera.`)
+    if (lineasMalas) partes.push(`${lineasMalas} ${etiquetaMalas}: no se agregaron.`)
+    if (sinHC) partes.push(`${sinHC} ${sinHC === 1 ? 'cédula no está' : 'cédulas no están'} en el HC: revísalas en rojo.`)
+    if (r.cantidad) partes.push(`El sistema llenó ${r.cantidad} ${r.cantidad === 1 ? 'campo' : 'campos'} solo (borde azul punteado): revísalos.`)
+    setPegadoMsg({ texto: partes.join(' '), tipo: sinHC || lineasMalas || repetidasArchivo ? 'warn' : 'ok' })
+    return true
+  }
+
   async function pegarLista() {
     setError(null)
     if (!lote) { setPegadoMsg({ texto: 'Primero crea un lote con la fecha del cambio.', tipo: 'warn' }); return }
@@ -242,31 +272,33 @@ export default function MedidasCambio() {
       setPegadoMsg({ texto: 'No encontré ninguna cédula. Pega una persona por línea, con la cédula primero.', tipo: 'warn' })
       return
     }
-    const ya = new Set(medidas.map((m) => normCedula(m.cedula)))
-    const nuevas = []
-    let repetidas = 0
-    for (const it of filas) {
-      if (ya.has(it.cedula)) { repetidas++; continue }
-      ya.add(it.cedula)
-      nuevas.push({ orden: medidas.length + nuevas.length, ...filaDesdePegado(it, idx) })
-    }
-    if (!nuevas.length) {
-      setPegadoMsg({ texto: 'Todas esas cédulas ya estaban en el lote.', tipo: 'warn' })
-      return
-    }
     try {
-      const creadas = await agregarMedidas(lote.id, nuevas)
-      const r = conAutomaticos([...medidas, ...creadas])
-      setMedidas(r.lista)
-      setPegado('')
-      const sinHC = creadas.filter((m) => !buscarPersona(idx, m.cedula)).length
-      const partes = [`Se agregaron ${creadas.length} ${creadas.length === 1 ? 'persona' : 'personas'}.`]
-      if (repetidas) partes.push(`${repetidas} repetidas: no se agregaron.`)
-      if (ignoradas.length) partes.push(`${ignoradas.length} líneas sin cédula válida: no se agregaron.`)
-      if (sinHC) partes.push(`${sinHC} ${sinHC === 1 ? 'cédula no está' : 'cédulas no están'} en el HC: revísalas en rojo.`)
-      if (r.cantidad) partes.push(`El sistema llenó ${r.cantidad} ${r.cantidad === 1 ? 'campo' : 'campos'} solo (borde azul punteado): revísalos.`)
-      setPegadoMsg({ texto: partes.join(' '), tipo: sinHC || ignoradas.length ? 'warn' : 'ok' })
+      if (await agregarItems(filas, filaDesdePegado, { lineasMalas: ignoradas.length })) setPegado('')
     } catch (e) { setError(e.message) }
+  }
+
+  async function subirArchivoCambios(file) {
+    if (!file) return
+    setError(null)
+    if (!lote) { setPegadoMsg({ texto: 'Primero crea un lote con la fecha del cambio.', tipo: 'warn' }); return }
+    setSubiendoArchivo(true)
+    setPegadoMsg({ texto: `Leyendo ${file.name}…`, tipo: 'ok' })
+    try {
+      const r = await parsearArchivoCambios(file)
+      if (!r) {
+        setPegadoMsg({ texto: 'No encontré la hoja de cambios. Debe tener las columnas CÉDULA y No. Posición 2 (como en el archivo de Medidas de Cambio).', tipo: 'warn' })
+        return
+      }
+      if (!r.filas.length) {
+        setPegadoMsg({ texto: `La hoja "${r.hoja}" no tiene ninguna cédula digitada.`, tipo: 'warn' })
+        return
+      }
+      await agregarItems(r.filas, filaDesdeArchivo, {
+        lineasMalas: r.ignoradas.length, repetidasArchivo: r.repetidasEnArchivo.length, etiquetaMalas: 'filas con cédula inválida',
+      })
+    } catch (e) {
+      setError(e.message || 'No se pudo leer el archivo.')
+    } finally { setSubiendoArchivo(false) }
   }
 
   async function quitar(m) {
@@ -431,6 +463,20 @@ export default function MedidasCambio() {
                     )}
                   </div>
                 )}
+
+                {/* Subir el Excel completo */}
+                <div style={{ marginTop: 14, borderTop: `1px solid ${C.line}`, paddingTop: 12 }}>
+                  <label className="btn" style={{ cursor: subiendoArchivo ? 'wait' : 'pointer', display: 'inline-block' }}>
+                    {subiendoArchivo ? 'Leyendo archivo…' : '📂 Subir el Excel de Medidas de Cambio'}
+                    <input
+                      type="file" accept=".xlsx,.xlsm,.xls" style={{ display: 'none' }} disabled={subiendoArchivo}
+                      onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; subirArchivoCambios(f) }}
+                    />
+                  </label>
+                  <span style={{ color: C.muted, fontSize: 13, marginLeft: 12 }}>
+                    Carga todas las filas con cédula de una vez, llena lo que falte desde el HC y las valida.
+                  </span>
+                </div>
 
                 {/* Pegar varias a la vez */}
                 <div style={{ marginTop: 14, borderTop: `1px solid ${C.line}`, paddingTop: 12 }}>
