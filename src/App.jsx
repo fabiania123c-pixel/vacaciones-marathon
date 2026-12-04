@@ -32,6 +32,8 @@ export default function App() {
             <Route path="/" element={<Home />} />
             <Route path="/vacaciones" element={<Dashboard />} />
             <Route path="/vacaciones/upload" element={<Upload />} />
+            {/* El botón "Cargar" del Dashboard de Vacaciones apunta a /upload */}
+            <Route path="/upload" element={<Navigate to="/vacaciones/upload" replace />} />
             <Route path="/gasto-venta" element={<GastoVentaDashboard />} />
             <Route path="/gasto-venta/upload" element={<GastoVentaUpload />} />
             <Route
