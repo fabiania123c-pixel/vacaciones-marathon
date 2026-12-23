@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { supabase } from '../supabaseClient'
 import { parseHCFile, normCedula } from '../lib/parserHC'
@@ -685,113 +685,113 @@ export default function MedidasCambio() {
 
               {/* Tabla */}
               <datalist id="mc-motivos">{motivosLista.map((x) => <option key={x} value={x} />)}</datalist>
-              {medidas.length > 0 && (
-                <label style={{ display: 'inline-flex', gap: 8, alignItems: 'center', margin: '0 0 8px', fontSize: 13, color: C.muted, cursor: 'pointer' }}>
-                  <input type="checkbox" checked={sel.size === medidas.length}
-                    ref={(el) => { if (el) el.indeterminate = sel.size > 0 && sel.size < medidas.length }}
-                    onChange={marcarTodas} />
-                  Marcar todas
-                </label>
-              )}
-              <div style={{ display: 'grid', gap: 10 }}>
-                {medidas.map((m, i) => {
-                  const al = alertas.get(m.id) || []
-                  const borde = al.some((a) => a.nivel === 'error') ? C.crit : al.length ? C.warn : C.line
-                  const esAuto = (k) => autoSet.has(`${m.id}:${k}`)
-                  const marcaAuto = { border: `1px dashed ${C.accent}`, background: 'rgba(107,139,255,.10)' }
-                  const lab = { display: 'block', fontSize: 10, letterSpacing: '.04em', color: C.muted, margin: '0 0 2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }
-                  // Cada campo ocupa `span` de 12 columnas: todo se ve sin mover la pantalla.
-                  const campo = (k, titulo, span, extra = {}) => (
-                    <div style={{ gridColumn: `span ${span}`, minWidth: 0 }}>
-                      <span style={lab}>{titulo}</span>
-                      <input
-                        title={esAuto(k) ? 'Lo llenó el sistema solo. Puedes cambiarlo.' : (m[k] ?? '')}
-                        style={{ ...inp, ...extra, ...(esAuto(k) ? marcaAuto : null) }} value={m[k] ?? ''}
-                        onChange={(e) => editar(m.id, k, e.target.value)}
-                        onBlur={(e) => guardarCampo(m, k, e.target.value)}
-                      />
-                    </div>
-                  )
-                  return (
-                    <div key={m.id} className="card" style={{
-                      padding: '10px 12px', borderLeft: `4px solid ${borde}`,
-                      background: sel.has(m.id) ? 'rgba(255,123,114,.08)' : undefined,
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-                        <input type="checkbox" title="Marcar (con Shift marcas un rango)" checked={sel.has(m.id)}
-                          onChange={() => {}} onClick={(e) => marcarFila(i, e.shiftKey)} />
-                        <span style={{ color: C.muted, fontSize: 12 }}>#{i + 1}</span>
-                        <b>{m.cedula}</b>
-                        <span style={{ color: C.muted, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>{m.nombre}</span>
-                        <button className="btn" title="Quitar del lote" onClick={() => quitar(m)}>✕</button>
-                      </div>
-
-                      {/* Situación actual */}
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: 8, marginBottom: 8 }}>
-                        {campo('region', 'REGIÓN', 1, { color: C.muted })}
-                        {campo('nombre', 'NOMBRE', 3, { color: C.muted })}
-                        {campo('nro_personal', 'No. PERSONAL', 1, { color: C.muted })}
-                        {campo('nro_posicion', 'No. POSICIÓN', 1, { color: C.muted })}
-                        {campo('posicion', 'POSICIÓN ACTUAL', 3, { color: C.muted })}
-                        {campo('centro_actual', 'CENTRO DE OPERACIÓN ACTUAL', 3, { color: C.muted })}
-                      </div>
-
-                      {/* Cambio */}
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: 8, marginBottom: 8 }}>
-                        <div style={{ gridColumn: 'span 2', minWidth: 0 }}>
-                          <span style={lab}>STATUS VACANTE</span>
-                          <select
-                            title={esAuto('status_vacante') ? 'Lo llenó el sistema solo. Puedes cambiarlo.' : undefined}
-                            style={{ ...inp, ...(esAuto('status_vacante') ? marcaAuto : null) }} value={m.status_vacante ?? ''}
-                            onChange={(e) => { editar(m.id, 'status_vacante', e.target.value); guardarCampo(m, 'status_vacante', e.target.value) }}
-                          >
-                            <option value="">—</option>
-                            {m.status_vacante && !STATUS_OPCIONES.includes(m.status_vacante) && <option value={m.status_vacante}>{m.status_vacante}</option>}
-                            {STATUS_OPCIONES.map((s) => <option key={s} value={s}>{s}</option>)}
-                          </select>
-                        </div>
-                        <div style={{ gridColumn: 'span 1', minWidth: 0 }}>
-                          <span style={lab}>No. POSICIÓN 2</span>
+              <div className="card" style={{ padding: 6 }}>
+                <table style={{ borderCollapse: 'collapse', width: '100%', tableLayout: 'fixed', fontSize: 11 }}>
+                  <colgroup>
+                    {[2, 2, 3.5, 6.5, 9, 4, 4, 7, 8, 6.5, 4.5, 4, 8, 4, 8, 4.5, 7, 8, 2.5].map((w, k) => <col key={k} style={{ width: `${w}%` }} />)}
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      {[null, '#', 'REGIÓN', 'CÉDULA', 'NOMBRE', 'No. PERSONAL', 'No. POSICIÓN', 'POSICIÓN', 'CENTRO OPERACIÓN ACTUAL',
+                        'STATUS VACANTE', 'No. POSICIÓN 2', 'OBS. POSICIÓN', 'POSICIÓN NUEVA', 'VIGENCIA', 'CENTRO OPERACIÓN NUEVO',
+                        'CIUDAD', 'MOTIVO DE MEDIDA', 'OBSERVACIÓN', ''].map((t, k) => (
+                        <th key={k} style={{ textAlign: 'left', fontSize: 9, letterSpacing: '.02em', padding: '4px 2px', color: C.muted, verticalAlign: 'bottom', lineHeight: 1.15 }}>
+                          {k === 0 ? (
+                            <input type="checkbox" title="Marcar todas" checked={medidas.length > 0 && sel.size === medidas.length}
+                              ref={(el) => { if (el) el.indeterminate = sel.size > 0 && sel.size < medidas.length }}
+                              onChange={marcarTodas} />
+                          ) : t}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {medidas.map((m, i) => {
+                      const al = alertas.get(m.id) || []
+                      const borde = al.some((a) => a.nivel === 'error') ? C.crit : al.length ? C.warn : 'transparent'
+                      const esAuto = (k) => autoSet.has(`${m.id}:${k}`)
+                      const marcaAuto = { border: `1px dashed ${C.accent}`, background: 'rgba(107,139,255,.10)' }
+                      const mini = { ...inp, fontSize: 11, padding: '3px 3px', borderRadius: 4, textOverflow: 'ellipsis' }
+                      const tdc = { padding: '3px 1px', verticalAlign: 'top' }
+                      const campo = (k, extra = {}) => (
+                        <td style={tdc}>
                           <input
-                            style={{ ...inp, fontWeight: 600 }} value={m.nro_posicion_2 ?? ''}
-                            onChange={(e) => editar(m.id, 'nro_posicion_2', e.target.value)}
-                            onBlur={(e) => guardarPos2(m, e.target.value)}
+                            title={esAuto(k) ? 'Lo llenó el sistema solo. Puedes cambiarlo.' : (m[k] ?? '')}
+                            style={{ ...mini, ...extra, ...(esAuto(k) ? marcaAuto : null) }} value={m[k] ?? ''}
+                            onChange={(e) => editar(m.id, k, e.target.value)}
+                            onBlur={(e) => guardarCampo(m, k, e.target.value)}
                           />
-                        </div>
-                        {campo('obs_posicion', 'OBS. POSICIÓN', 1)}
-                        {campo('posicion_nueva', 'POSICIÓN NUEVA', 3)}
-                        {campo('vigencia_posicion', 'VIGENCIA', 1)}
-                        {campo('centro_nuevo', 'CENTRO DE OPERACIÓN NUEVO', 3)}
-                        {campo('ciudad', 'CIUDAD', 1)}
-                      </div>
-
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: 8 }}>
-                        <div style={{ gridColumn: 'span 4', minWidth: 0 }}>
-                          <span style={lab}>MOTIVO DE MEDIDA</span>
-                          <input
-                            style={inp} list="mc-motivos" value={m.motivo ?? ''}
-                            onChange={(e) => editar(m.id, 'motivo', e.target.value)}
-                            onBlur={(e) => guardarCampo(m, 'motivo', e.target.value)}
-                          />
-                        </div>
-                        {campo('observacion', 'OBSERVACIÓN', 8)}
-                      </div>
-
-                      {al.length > 0 && (
-                        <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${C.line}` }}>
-                          {al.map((a, k) => (
-                            <div key={k} style={{ color: a.nivel === 'error' ? C.crit : C.warn, fontSize: 12, marginBottom: 2 }}>
-                              {a.nivel === 'error' ? '● ' : '○ '}{a.msg}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-                {!medidas.length && (
-                  <div className="card" style={{ padding: 18, color: C.muted }}>Aún no hay personas en este lote. Digita una cédula arriba.</div>
-                )}
+                        </td>
+                      )
+                      return (
+                        <Fragment key={m.id}>
+                          <tr style={{ borderLeft: `3px solid ${borde}`, borderTop: `1px solid ${C.line}`, background: sel.has(m.id) ? 'rgba(255,123,114,.08)' : undefined }}>
+                            <td style={{ ...tdc, paddingLeft: 4 }}>
+                              <input type="checkbox" title="Marcar (con Shift marcas un rango)" checked={sel.has(m.id)}
+                                onChange={() => {}} onClick={(e) => marcarFila(i, e.shiftKey)} />
+                            </td>
+                            <td style={{ ...tdc, color: C.muted }}>{i + 1}</td>
+                            {campo('region', { color: C.muted })}
+                            <td style={{ ...tdc, fontWeight: 600, paddingTop: 5, overflow: 'hidden' }}>{m.cedula}</td>
+                            {campo('nombre', { color: C.muted })}
+                            {campo('nro_personal', { color: C.muted })}
+                            {campo('nro_posicion', { color: C.muted })}
+                            {campo('posicion', { color: C.muted })}
+                            {campo('centro_actual', { color: C.muted })}
+                            <td style={tdc}>
+                              <select
+                                title={esAuto('status_vacante') ? 'Lo llenó el sistema solo. Puedes cambiarlo.' : undefined}
+                                style={{ ...mini, ...(esAuto('status_vacante') ? marcaAuto : null) }} value={m.status_vacante ?? ''}
+                                onChange={(e) => { editar(m.id, 'status_vacante', e.target.value); guardarCampo(m, 'status_vacante', e.target.value) }}
+                              >
+                                <option value="">—</option>
+                                {m.status_vacante && !STATUS_OPCIONES.includes(m.status_vacante) && <option value={m.status_vacante}>{m.status_vacante}</option>}
+                                {STATUS_OPCIONES.map((st) => <option key={st} value={st}>{st}</option>)}
+                              </select>
+                            </td>
+                            <td style={tdc}>
+                              <input
+                                style={{ ...mini, fontWeight: 600 }} value={m.nro_posicion_2 ?? ''}
+                                onChange={(e) => editar(m.id, 'nro_posicion_2', e.target.value)}
+                                onBlur={(e) => guardarPos2(m, e.target.value)}
+                              />
+                            </td>
+                            {campo('obs_posicion')}
+                            {campo('posicion_nueva')}
+                            {campo('vigencia_posicion')}
+                            {campo('centro_nuevo')}
+                            {campo('ciudad')}
+                            <td style={tdc}>
+                              <input
+                                style={mini} list="mc-motivos" value={m.motivo ?? ''} title={m.motivo ?? ''}
+                                onChange={(e) => editar(m.id, 'motivo', e.target.value)}
+                                onBlur={(e) => guardarCampo(m, 'motivo', e.target.value)}
+                              />
+                            </td>
+                            {campo('observacion')}
+                            <td style={tdc}>
+                              <button className="btn" title="Quitar del lote" style={{ padding: '1px 6px', fontSize: 11 }} onClick={() => quitar(m)}>✕</button>
+                            </td>
+                          </tr>
+                          {al.length > 0 && (
+                            <tr style={{ borderLeft: `3px solid ${borde}` }}>
+                              <td colSpan={19} style={{ padding: '0 6px 5px 30px', fontSize: 11 }}>
+                                {al.map((a, k) => (
+                                  <span key={k} style={{ color: a.nivel === 'error' ? C.crit : C.warn, marginRight: 14, display: 'inline-block' }}>
+                                    {a.nivel === 'error' ? '● ' : '○ '}{a.msg}
+                                  </span>
+                                ))}
+                              </td>
+                            </tr>
+                          )}
+                        </Fragment>
+                      )
+                    })}
+                    {!medidas.length && (
+                      <tr><td colSpan={19} style={{ padding: 18, color: C.muted }}>Aún no hay personas en este lote. Digita una cédula arriba.</td></tr>
+                    )}
+                  </tbody>
+                </table>
               </div>
             </>
           )}
