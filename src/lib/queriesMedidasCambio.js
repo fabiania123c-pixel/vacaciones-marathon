@@ -63,6 +63,11 @@ export async function subirHC(rows, { fechaCorte, sourceFile }, onProgress) {
 }
 
 export async function listarLotes() {
+  // Con el conteo de personas de cada lote; si la consulta con conteo falla, cae a la simple.
+  const conteo = await supabase.from('mc_lotes').select('*, mc_medidas(count)').order('created_at', { ascending: false })
+  if (!conteo.error) {
+    return conteo.data.map(({ mc_medidas, ...l }) => ({ ...l, n_medidas: mc_medidas?.[0]?.count ?? 0 }))
+  }
   const { data, error } = await supabase.from('mc_lotes').select('*').order('created_at', { ascending: false })
   if (error) throw error
   return data
@@ -109,6 +114,13 @@ export async function agregarMedidas(loteId, filas) {
 export async function actualizarMedida(id, patch) {
   const { error } = await supabase.from('mc_medidas').update(patch).eq('id', id)
   if (error) throw error
+}
+
+export async function eliminarMedidas(ids) {
+  for (let i = 0; i < ids.length; i += 100) {
+    const { error } = await supabase.from('mc_medidas').delete().in('id', ids.slice(i, i + 100))
+    if (error) throw error
+  }
 }
 
 export async function vaciarLote(loteId) {

@@ -75,33 +75,71 @@ export function normalizarStatus(v) {
 // orden: Cédula · No. Posición 2 · Status · Motivo · Observación. Solo la
 // cédula es obligatoria. Separador: Tab (lo que pone Excel al copiar), ";" o
 // 2+ espacios. Una primera línea con "CÉDULA" se toma como encabezado.
+// Separa una línea pegada desde Excel (tabulador), o con ; o con 2+ espacios.
+function celdasDeLinea(linea) {
+  let celdas
+  if (linea.includes('\t')) celdas = linea.split('\t')
+  else if (linea.includes(';')) celdas = linea.split(';')
+  else celdas = linea.trim().split(/\s{2,}/)
+  return celdas.map((c) => c.trim())
+}
+const pareceStatus = (v) => STATUS_OPCIONES.some((s) => sinAcentos(s) === sinAcentos(v)) || /^SE\s+[A-Z]/.test(sinAcentos(v))
+const parecePosicion = (v) => /^\d{4,6}(\.0)?$/.test(String(v ?? '').trim()) || /^CREAR\b/i.test(sinAcentos(v))
+
 export function parsearPegado(texto) {
   const lineas = String(texto ?? '').split(/\r?\n/).filter((l) => l.trim())
+
+  // 1) Si se copió con los encabezados del Excel de Sandy (CÉDULA … No. Posición 2 …),
+  //    las columnas se leen por nombre, igual que al subir el archivo.
+  const iEnc = lineas.findIndex((l) => /CEDULA/.test(sinAcentos(l)) && /POSICION\s*2/.test(sinAcentos(l)))
+  if (iEnc >= 0 && iEnc < 12) {
+    const aoa = lineas.slice(iEnc).map(celdasDeLinea)
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), 'CAMBIOS')
+    const r = parsearLibroCambios(wb)
+    if (r) {
+      return {
+        filas: r.filas,
+        ignoradas: r.ignoradas.map((x) => ({ linea: x.fila + iEnc, texto: x.texto })),
+        repetidasEnArchivo: r.repetidasEnArchivo,
+      }
+    }
+  }
+
+  // 2) Sin encabezados: la cédula manda; lo demás se reconoce por su forma, no por la
+  //    columna (así un pos2 que cae una celda corrida o con celdas vacías igual se lee).
   const filas = []
   const ignoradas = []
   lineas.forEach((linea, i) => {
-    let celdas
-    if (linea.includes('\t')) celdas = linea.split('\t')
-    else if (linea.includes(';')) celdas = linea.split(';')
-    else celdas = linea.trim().split(/\s{2,}/)
-    celdas = celdas.map((c) => c.trim())
-    const crudo = (celdas[0] || '').replace(/\s+/g, '')
-    if (!/^\d{9,13}$/.test(crudo)) {
-      if (!(i === 0 && sinAcentos(celdas[0]).includes('CEDULA'))) ignoradas.push({ linea: i + 1, texto: linea.trim() })
+    const celdas = celdasDeLinea(linea)
+    const k = celdas.findIndex((c) => /^\d{9,13}$/.test(c.replace(/\s+/g, '')))
+    if (k < 0) {
+      if (!(i === 0 && sinAcentos(linea).includes('CEDULA'))) ignoradas.push({ linea: i + 1, texto: linea.trim() })
       return
     }
-    filas.push({
-      cedula: normCedula(crudo),
-      pos2: normPosicion(celdas[1]),
-      status: normalizarStatus(celdas[2]),
-      motivo: (celdas[3] || '').trim(),
-      observacion: (celdas[4] || '').trim(),
-    })
+    const resto = celdas.slice(k + 1)
+    const iSt = resto.findIndex(pareceStatus)
+    const status = iSt >= 0 ? normalizarStatus(resto[iSt]) : ''
+    let pos2 = '', motivo = '', observacion = ''
+    if (resto.length <= 6) {
+      // lista corta: cédula, [pos2], [status], [motivo], [observación], en cualquier orden o con celdas vacías
+      const iPos = resto.findIndex(parecePosicion)
+      if (iPos >= 0) pos2 = normPosicion(resto[iPos])
+      const textos = resto.filter((c, j) => c && j !== iPos && j !== iSt && !parecePosicion(c))
+      motivo = textos[0] || ''
+      observacion = textos[1] || ''
+    } else if (iSt >= 0) {
+      // fila completa copiada sin encabezados: se ancla en el STATUS
+      // (… status, pos2, obs. posición, posición nueva, vigencia, centro nuevo, ciudad, motivo, observación)
+      const iPos = resto.findIndex((c, j) => j > iSt && j <= iSt + 3 && parecePosicion(c))
+      if (iPos >= 0) pos2 = normPosicion(resto[iPos])
+      motivo = resto[iSt + 7] || ''
+      observacion = resto[iSt + 8] || ''
+    }
+    filas.push({ cedula: normCedula(celdas[k].replace(/\s+/g, '')), pos2, status, motivo, observacion })
   })
   return { filas, ignoradas }
 }
-
-// Una línea pegada → fila lista para guardar, con todo lo que el HC puede llenar.
 export function filaDesdePegado(item, idx) {
   const p = buscarPersona(idx, item.cedula)
   const fila = { ...(p ? datosActuales(p) : { cedula: normCedula(item.cedula) }) }
@@ -155,6 +193,19 @@ function ubicarHojaCambios(wb) {
   return null
 }
 
+// "CAMBIO A REALIZAR 01.01.2027" (o 1.1.2027) → "2027-01-01"
+function fechaDelBanner(filas, hasta) {
+  for (let i = 0; i < Math.min(hasta, filas.length); i++) {
+    for (const celda of filas[i]) {
+      const m = /CAMBIO A REALIZAR\s*:?\s*(\d{1,2})[./-](\d{1,2})[./-](\d{4})/.exec(sinAcentos(celda))
+      if (!m) continue
+      const d = +m[1], mes = +m[2], a = +m[3]
+      if (mes >= 1 && mes <= 12 && d >= 1 && d <= 31) return `${a}-${String(mes).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+    }
+  }
+  return null
+}
+
 export function parsearLibroCambios(wb) {
   const hoja = ubicarHojaCambios(wb)
   if (!hoja) return null
@@ -171,26 +222,56 @@ export function parsearLibroCambios(wb) {
     const nroFila = i + 1
     if (!/^\d{9,13}$/.test(crudo)) { ignoradas.push({ fila: nroFila, texto: crudo }); continue }
     const cedula = normCedula(crudo)
-    if (vistas.has(cedula)) { repetidasEnArchivo.push({ fila: nroFila, cedula, primera: vistas.get(cedula) }); continue }
-    vistas.set(cedula, nroFila)
-    filas.push({
+    // Los archivos de Sandy no siempre alinean el No. Posición 2 con su encabezado:
+    // a veces está en "No. Posición 2" (I), a veces una columna a la derecha, bajo
+    // "OBS. POSICION" (J), y a veces dos, bajo "posición NUEVA" (K). Si el pos2 viene
+    // vacío, se busca el primer valor que parezca número de posición (o "CREAR
+    // POSICION") en esas columnas, y el resto se acomoda según donde lo encontró.
+    const esPos = (v) => /^\d{4,6}$/.test(normPosicion(v)) || /^CREAR\b/i.test(sinAcentos(v))
+    let pos2 = normPosicion(val(r, 'pos2'))
+    let obsPos = val(r, 'obs_posicion')
+    let posNueva = val(r, 'posicion_nueva')
+    let vigencia = val(r, 'vigencia')
+    if (!pos2) {
+      if (esPos(obsPos)) { pos2 = normPosicion(obsPos); obsPos = '' }
+      else if (esPos(posNueva)) {
+        pos2 = normPosicion(posNueva)
+        posNueva = vigencia && !esPos(vigencia) ? vigencia : ''
+        vigencia = ''
+      } else if (esPos(vigencia)) { pos2 = normPosicion(vigencia); vigencia = '' }
+    }
+    if (vigencia && sinAcentos(vigencia) === sinAcentos(posNueva)) vigencia = ''
+    const item = {
       fila: nroFila,
       cedula,
-      pos2: normPosicion(val(r, 'pos2')),
+      pos2,
       status: normalizarStatus(val(r, 'status')),
       motivo: val(r, 'motivo'),
       observacion: val(r, 'observacion'),
-      obs_posicion: val(r, 'obs_posicion'),
-      vigencia: val(r, 'vigencia'),
+      obs_posicion: obsPos,
+      vigencia,
       respaldo: {
         region: val(r, 'region'), nombre: val(r, 'nombre'), nro_personal: val(r, 'nro_personal'),
         nro_posicion: normPosicion(val(r, 'nro_posicion')), posicion: val(r, 'posicion'),
-        centro_actual: val(r, 'centro_actual'), posicion_nueva: val(r, 'posicion_nueva'),
+        centro_actual: val(r, 'centro_actual'), posicion_nueva: posNueva,
         centro_nuevo: val(r, 'centro_nuevo'), ciudad: val(r, 'ciudad'),
       },
-    })
+    }
+    // Una cédula repetida no se guarda dos veces (la base lo impide), pero se
+    // reporta con los datos de ambas filas para que se vea si chocan.
+    const previa = vistas.get(cedula)
+    if (previa) {
+      repetidasEnArchivo.push({
+        fila: nroFila, cedula, primera: previa.fila, nombre: item.respaldo.nombre || previa.respaldo.nombre,
+        pos2: item.pos2, pos2Primera: previa.pos2, motivo: item.motivo, motivoPrimera: previa.motivo,
+        choca: !!(item.pos2 && previa.pos2 && item.pos2 !== previa.pos2),
+      })
+      continue
+    }
+    vistas.set(cedula, item)
+    filas.push(item)
   }
-  return { hoja: hoja.nombre, filas, ignoradas, repetidasEnArchivo }
+  return { hoja: hoja.nombre, filas, ignoradas, repetidasEnArchivo, fechaSugerida: fechaDelBanner(hoja.filas, hoja.filaEnc) }
 }
 
 export async function parsearArchivoCambios(file) {
@@ -291,8 +372,24 @@ export function validarLote(medidas, idx) {
       add(m.id, 'aviso', 'SIN_POSICION_ACTUAL', 'La persona no tiene No. de posición en el HC (¿temporada?). Completar a mano si aplica')
     }
 
+    if (!String(m.motivo ?? '').trim()) {
+      add(m.id, 'aviso', 'SIN_MOTIVO', 'Falta el motivo de la medida')
+    }
+    const st = String(m.status_vacante ?? '').trim()
+    if (!st) {
+      add(m.id, 'aviso', 'SIN_STATUS', 'Falta el status (SE MANTIENE / SE OCUPA / INTERCAMBIO)')
+    } else if (!STATUS_OPCIONES.includes(st)) {
+      add(m.id, 'aviso', 'STATUS_RARO', `Status "${st}" no es de los habituales (${STATUS_OPCIONES.join(' / ')}). Verificar`)
+    }
+
     const pos2 = normPosicion(m.nro_posicion_2)
-    if (!pos2) continue
+    if (!pos2) {
+      add(m.id, 'error', 'SIN_POSICION_NUEVA', 'Falta el No. Posición 2 (a qué posición pasa la persona)')
+      continue
+    }
+    if (!String(m.centro_nuevo ?? '').trim() && !/CREAR/i.test(pos2)) {
+      add(m.id, 'aviso', 'SIN_CENTRO_NUEVO', 'Sin centro de operación nuevo: la posición no está en el HC o hay que completarlo a mano')
+    }
 
     if (!esNumerica(pos2)) {
       if (/CREAR/i.test(pos2)) add(m.id, 'aviso', 'POR_CREAR', 'Marcada para crear: la posición aún no existe')
