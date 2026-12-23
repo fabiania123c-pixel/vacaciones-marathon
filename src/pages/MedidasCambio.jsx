@@ -11,7 +11,7 @@ import {
 import {
   getHCVigente, subirHC, listarLotes, crearLote, actualizarLote,
   listarMedidas, agregarMedida, agregarMedidas, actualizarMedida, eliminarMedida,
-  vaciarLote, eliminarLote,
+  vaciarLote, eliminarLote, eliminarMedidas,
 } from '../lib/queriesMedidasCambio'
 
 const MOTIVOS = [
@@ -32,8 +32,6 @@ const inp = {
   background: 'transparent', color: 'inherit', border: `1px solid ${C.line}`, borderRadius: 6,
   padding: '5px 7px', font: 'inherit', fontSize: 13, width: '100%', boxSizing: 'border-box',
 }
-const th = { textAlign: 'left', fontSize: 11, letterSpacing: '.04em', padding: '8px 6px', color: C.muted, whiteSpace: 'nowrap', position: 'sticky', top: 0 }
-const td = { padding: '5px 4px', verticalAlign: 'top', fontSize: 13 }
 
 function fmt(iso) {
   if (!iso) return '—'
@@ -69,9 +67,27 @@ export default function MedidasCambio() {
   const [pegadoMsg, setPegadoMsg] = useState(null) // { texto, tipo: 'ok' | 'warn' }
   const [autoSet, setAutoSet] = useState(() => new Set()) // "idMedida:campo"
   const [subiendoArchivo, setSubiendoArchivo] = useState(false)
+  const [archivosMsg, setArchivosMsg] = useState(null) // { lineas: [], tipo: 'ok' | 'warn' }
+  const [sel, setSel] = useState(() => new Set()) // ids de filas marcadas
+  const [ultimoSel, setUltimoSel] = useState(null)
+  const [dupBanner, setDupBanner] = useState(false)
+  const [dupInfo, setDupInfo] = useState([]) // [{ loteId, loteNombre, cedula, nombre, filas, choque, textoChoque, otrosLotes }]
 
   const idx = useMemo(() => buildIndex(hc.rows), [hc.rows])
-  const alertas = useMemo(() => validarLote(medidas, idx), [medidas, idx])
+  const alertas = useMemo(() => {
+    const out = validarLote(medidas, idx)
+    for (const m of medidas) {
+      const d = dupInfo.find((x) => x.loteId === m.lote_id && x.cedula === normCedula(m.cedula))
+      const o = dupInfo.find((x) => x.loteId === m.lote_id && x.cedula === normCedula(m.cedula) && x.otrosLotes?.length)
+      const pr = dupInfo.find((x) => x.loteId === m.lote_id && x.cedula === normCedula(m.cedula) && x.posRepetida)
+      if (!d && !o && !pr) continue
+      if (!out.has(m.id)) out.set(m.id, [])
+      if (d && d.filas) out.get(m.id).unshift({ nivel: 'error', codigo: 'DUPLICADO_ARCHIVO', msg: `Cédula repetida en el archivo (filas ${d.filas.join(' y ')}). Solo se cargó la primera${d.textoChoque ? '. ' + d.textoChoque : ''}` })
+      if (o) out.get(m.id).push({ nivel: 'aviso', codigo: 'DUPLICADO_LOTES', msg: `También está en: ${o.otrosLotes.join(', ')}` })
+      if (pr) out.get(m.id).push({ nivel: 'error', codigo: 'POSICION_REPETIDA_LOTES', msg: `La posición ${pr.posRepetida} también está asignada en: ${pr.posOtros.join(', ')}` })
+    }
+    return out
+  }, [medidas, idx, dupInfo])
   const resumen = useMemo(() => resumenAlertas(alertas), [alertas])
   const lote = lotes.find((l) => l.id === loteId) || null
 
@@ -97,6 +113,8 @@ export default function MedidasCambio() {
     })()
     return () => { vivo = false }
   }, [cargarHC])
+
+  useEffect(() => { setSel(new Set()); setUltimoSel(null) }, [loteId])
 
   useEffect(() => {
     if (!loteId) { setMedidas([]); return }
@@ -151,8 +169,10 @@ export default function MedidasCambio() {
 
   async function onCambiarFechaLote(fecha) {
     if (!lote || !fecha) return
-    setLotes((ls) => ls.map((l) => (l.id === lote.id ? { ...l, fecha_efectiva: fecha, nombre: `Cambio ${fmt(fecha)}` } : l)))
-    try { await actualizarLote(lote.id, { fecha_efectiva: fecha, nombre: `Cambio ${fmt(fecha)}` }) } catch (e) { setError(e.message) }
+    // Si el lote se llama "Cambio dd/mm/aaaa" el nombre sigue a la fecha; si viene de un archivo, se respeta.
+    const nombre = /^Cambio /.test(lote.nombre || '') ? `Cambio ${fmt(fecha)}` : lote.nombre
+    setLotes((ls) => ls.map((l) => (l.id === lote.id ? { ...l, fecha_efectiva: fecha, nombre } : l)))
+    try { await actualizarLote(lote.id, { fecha_efectiva: fecha, nombre }) } catch (e) { setError(e.message) }
   }
 
   // ── Cédula → llena A–H ──────────────────────────────────────────────────
@@ -277,28 +297,131 @@ export default function MedidasCambio() {
     } catch (e) { setError(e.message) }
   }
 
-  async function subirArchivoCambios(file) {
-    if (!file) return
+  // Cada archivo se convierte en su propio lote (así se pueden quitar por separado).
+  // Se aceptan varios archivos a la vez.
+  async function subirArchivos(fileList) {
+    const files = Array.from(fileList || [])
+    if (!files.length) return
     setError(null)
-    if (!lote) { setPegadoMsg({ texto: 'Primero crea un lote con la fecha del cambio.', tipo: 'warn' }); return }
     setSubiendoArchivo(true)
-    setPegadoMsg({ texto: `Leyendo ${file.name}…`, tipo: 'ok' })
+    const lineas = []
+    let hayAviso = false
+    const nombresUsados = new Set(lotes.map((l) => l.nombre))
+    let primero = null
+    const nuevasDup = []
+    const porCedula = new Map() // cédula → [{ loteId, nombre }]
+    const porPos = new Map() // posición 2 → [{ loteId, nombre, cedula }]
     try {
-      const r = await parsearArchivoCambios(file)
-      if (!r) {
-        setPegadoMsg({ texto: 'No encontré la hoja de cambios. Debe tener las columnas CÉDULA y No. Posición 2 (como en el archivo de Medidas de Cambio).', tipo: 'warn' })
-        return
+      for (const file of files) {
+        setArchivosMsg({ lineas: [`Leyendo ${file.name}…`], tipo: 'ok' })
+        const r = await parsearArchivoCambios(file)
+        if (!r) { lineas.push(`${file.name}: no encontré la hoja de cambios (debe tener las columnas CÉDULA y No. Posición 2).`); hayAviso = true; continue }
+        if (!r.filas.length) { lineas.push(`${file.name}: la hoja "${r.hoja}" no tiene ninguna cédula.`); hayAviso = true; continue }
+
+        let nombre = file.name.replace(/\.[^.]+$/, '')
+        for (let k = 2; nombresUsados.has(nombre); k++) nombre = `${file.name.replace(/\.[^.]+$/, '')} (${k})`
+        nombresUsados.add(nombre)
+        const fecha = r.fechaSugerida || lote?.fecha_efectiva || hoyISO()
+        const nuevo = await crearLote({ nombre, fechaEfectiva: fecha, hcCargaId: hc.carga?.id })
+        setLotes((ls) => [nuevo, ...ls])
+
+        const creadas = await agregarMedidas(nuevo.id, r.filas.map((it, i) => ({ orden: i, ...filaDesdeArchivo(it, idx) })))
+        setLotes((ls) => ls.map((l) => (l.id === nuevo.id ? { ...l, n_medidas: creadas.length } : l)))
+        // llenado automático: se guarda antes de abrir el lote para que se vea completo
+        const { cambios } = aplicarAutomaticos(creadas, idx)
+        let auto = 0
+        for (const [id, patch] of cambios) {
+          await actualizarMedida(id, patch)
+          auto += Object.keys(patch).length
+        }
+        if (cambios.size) {
+          setAutoSet((st) => {
+            const n = new Set(st)
+            cambios.forEach((patch, id) => Object.keys(patch).forEach((k) => n.add(`${id}:${k}`)))
+            return n
+          })
+        }
+        if (!primero) primero = nuevo.id
+        for (const it of r.filas) {
+          if (!porCedula.has(it.cedula)) porCedula.set(it.cedula, [])
+          porCedula.get(it.cedula).push({ loteId: nuevo.id, nombre })
+          if (/^\d{4,6}$/.test(it.pos2 || '')) {
+            if (!porPos.has(it.pos2)) porPos.set(it.pos2, [])
+            porPos.get(it.pos2).push({ loteId: nuevo.id, nombre, cedula: it.cedula })
+          }
+        }
+        for (const d of r.repetidasEnArchivo) {
+          const tx = d.choca ? `¡Datos distintos! Fila ${d.primera}: posición ${d.pos2Primera}; fila ${d.fila}: posición ${d.pos2}. Revisa cuál es la correcta.` : ''
+          nuevasDup.push({ loteId: nuevo.id, loteNombre: nombre, cedula: d.cedula, nombre: d.nombre, filas: [d.primera, d.fila], choque: d.choca, textoChoque: tx })
+        }
+
+        const sinHC = creadas.filter((m) => !buscarPersona(idx, m.cedula)).length
+        const partes = [`${nombre}: ${creadas.length} ${creadas.length === 1 ? 'persona' : 'personas'}`]
+        if (r.repetidasEnArchivo.length) partes.push(`${r.repetidasEnArchivo.length} cédula repetida en el archivo (se usó la primera)`)
+        if (r.ignoradas.length) partes.push(`${r.ignoradas.length} filas con cédula inválida sin cargar`)
+        if (sinHC) partes.push(`${sinHC} no ${sinHC === 1 ? 'está' : 'están'} en el HC (en rojo)`)
+        if (auto) partes.push(`${auto} ${auto === 1 ? 'campo llenado' : 'campos llenados'} por el sistema`)
+        if (sinHC || r.repetidasEnArchivo.length || r.ignoradas.length) hayAviso = true
+        lineas.push(partes.join(' · '))
       }
-      if (!r.filas.length) {
-        setPegadoMsg({ texto: `La hoja "${r.hoja}" no tiene ninguna cédula digitada.`, tipo: 'warn' })
-        return
+      // misma cédula en lotes distintos de esta carga
+      for (const [ced, lista] of porCedula) {
+        if (lista.length < 2) continue
+        for (const a of lista) {
+          nuevasDup.push({ loteId: a.loteId, loteNombre: a.nombre, cedula: ced, nombre: '', filas: null, otrosLotes: lista.filter((b) => b.loteId !== a.loteId).map((b) => b.nombre) })
+        }
       }
-      await agregarItems(r.filas, filaDesdeArchivo, {
-        lineasMalas: r.ignoradas.length, repetidasArchivo: r.repetidasEnArchivo.length, etiquetaMalas: 'filas con cédula inválida',
-      })
+      // misma posición destino en lotes distintos de esta carga
+      for (const [pos, lista] of porPos) {
+        for (const a of lista) {
+          const otros = [...new Set(lista.filter((b) => b.loteId !== a.loteId).map((b) => b.nombre))]
+          if (otros.length) nuevasDup.push({ loteId: a.loteId, loteNombre: a.nombre, cedula: a.cedula, nombre: '', filas: null, posRepetida: pos, posOtros: otros })
+        }
+      }
+      if (nuevasDup.length) hayAviso = true
+      setDupInfo(nuevasDup)
+      setDupBanner(true)
+      if (primero) setLoteId(primero)
+      setArchivosMsg({ lineas, tipo: hayAviso ? 'warn' : 'ok' })
     } catch (e) {
       setError(e.message || 'No se pudo leer el archivo.')
+      if (primero) setLoteId(primero)
+      if (lineas.length) setArchivosMsg({ lineas, tipo: 'warn' })
+      else setArchivosMsg(null)
     } finally { setSubiendoArchivo(false) }
+  }
+
+  // ── Selección de varias filas ───────────────────────────────────────────
+  function marcarFila(i, conShift) {
+    const id = medidas[i].id
+    setSel((prev) => {
+      const n = new Set(prev)
+      if (conShift && ultimoSel != null && medidas[ultimoSel]) {
+        const [d, h] = [Math.min(ultimoSel, i), Math.max(ultimoSel, i)]
+        const marcar = !prev.has(id)
+        for (let k = d; k <= h; k++) (marcar ? n.add(medidas[k].id) : n.delete(medidas[k].id))
+      } else if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+    setUltimoSel(i)
+  }
+
+  function marcarTodas() {
+    setSel((prev) => (prev.size === medidas.length ? new Set() : new Set(medidas.map((m) => m.id))))
+  }
+
+  async function onQuitarSeleccion() {
+    const ids = medidas.filter((m) => sel.has(m.id)).map((m) => m.id)
+    if (!ids.length) return
+    if (!window.confirm(`¿Quitar a las ${ids.length} ${ids.length === 1 ? 'persona seleccionada' : 'personas seleccionadas'} de este lote? No se puede deshacer.`)) return
+    try {
+      await eliminarMedidas(ids)
+      const quitar = new Set(ids)
+      setMedidas((ms) => ms.filter((m) => !quitar.has(m.id)))
+      setSel(new Set())
+      setUltimoSel(null)
+    } catch (e) { setError(e.message) }
   }
 
   async function quitar(m) {
@@ -306,6 +429,7 @@ export default function MedidasCambio() {
     try {
       await eliminarMedida(m.id)
       setMedidas((ms) => ms.filter((x) => x.id !== m.id))
+      setSel((st) => { const n = new Set(st); n.delete(m.id); return n })
     } catch (e) { setError(e.message) }
   }
 
@@ -315,23 +439,28 @@ export default function MedidasCambio() {
     try {
       await vaciarLote(lote.id)
       setMedidas([])
+      setSel(new Set())
       setAutoSet(new Set())
       setPegadoMsg(null)
       setAviso(null)
     } catch (e) { setError(e.message) }
   }
 
-  async function onEliminarLote() {
-    if (!lote) return
-    if (!window.confirm(`¿Eliminar el lote "${lote.nombre || fmt(lote.fecha_efectiva)}" completo, con sus ${medidas.length} personas? No se puede deshacer.`)) return
+  async function onEliminarLote(l = lote) {
+    if (!l) return
+    const n = l.id === loteId ? medidas.length : (l.n_medidas ?? null)
+    const cuantas = n == null ? '' : `, con sus ${n} personas`
+    if (!window.confirm(`¿Eliminar el lote "${l.nombre || fmt(l.fecha_efectiva)}" completo${cuantas}? Los demás lotes no se tocan. No se puede deshacer.`)) return
     try {
-      await eliminarLote(lote.id)
-      const restantes = lotes.filter((l) => l.id !== lote.id)
+      await eliminarLote(l.id)
+      const restantes = lotes.filter((x) => x.id !== l.id)
       setLotes(restantes)
-      setLoteId(restantes.length ? restantes[0].id : null)
-      setAutoSet(new Set())
-      setPegadoMsg(null)
-      setAviso(null)
+      if (l.id === loteId) {
+        setLoteId(restantes.length ? restantes[0].id : null)
+        setAutoSet(new Set())
+        setPegadoMsg(null)
+        setAviso(null)
+      }
     } catch (e) { setError(e.message) }
   }
 
@@ -415,7 +544,10 @@ export default function MedidasCambio() {
               <>
                 <label>Lote:&nbsp;
                   <select value={loteId || ''} onChange={(e) => setLoteId(e.target.value)} style={{ ...inp, width: 'auto' }}>
-                    {lotes.map((l) => <option key={l.id} value={l.id}>{l.nombre || fmt(l.fecha_efectiva)}</option>)}
+                    {lotes.map((l) => {
+                      const n = l.id === loteId ? medidas.length : l.n_medidas
+                      return <option key={l.id} value={l.id}>{(l.nombre || fmt(l.fecha_efectiva)) + (n != null ? ` (${n})` : '')}</option>
+                    })}
                   </select>
                 </label>
                 {lote && (
@@ -429,7 +561,7 @@ export default function MedidasCambio() {
             {!mostrarNuevoLote ? (
               <>
                 <button className="btn" onClick={() => setMostrarNuevoLote(true)}>+ Nuevo lote</button>
-                {lote && <button className="btn" onClick={onEliminarLote}>Eliminar lote</button>}
+                {lote && <button className="btn" onClick={() => onEliminarLote(lote)}>Eliminar este lote</button>}
               </>
             ) : (
               <span style={{ display: 'inline-flex', gap: 8, alignItems: 'center' }}>
@@ -469,13 +601,29 @@ export default function MedidasCambio() {
                   <label className="btn" style={{ cursor: subiendoArchivo ? 'wait' : 'pointer', display: 'inline-block' }}>
                     {subiendoArchivo ? 'Leyendo archivo…' : '📂 Subir el Excel de Medidas de Cambio'}
                     <input
-                      type="file" accept=".xlsx,.xlsm,.xls" style={{ display: 'none' }} disabled={subiendoArchivo}
-                      onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; subirArchivoCambios(f) }}
+                      type="file" multiple accept=".xlsx,.xlsm,.xls" style={{ display: 'none' }} disabled={subiendoArchivo}
+                      onChange={(e) => { const fs = Array.from(e.target.files || []); e.target.value = ''; subirArchivos(fs) }}
                     />
                   </label>
                   <span style={{ color: C.muted, fontSize: 13, marginLeft: 12 }}>
-                    Carga todas las filas con cédula de una vez, llena lo que falte desde el HC y las valida.
+                    Puedes elegir varios archivos a la vez: cada archivo queda como su propio lote. Llena lo que falte desde el HC y valida.
                   </span>
+                  {dupBanner && dupInfo.some((d) => d.filas) && (
+                    <div style={{ marginTop: 10, padding: 10, border: `1px solid ${C.crit}`, borderRadius: 8, color: C.crit, fontSize: 13 }}>
+                      <b>Cédulas repetidas dentro de un archivo (solo se cargó la primera):</b>
+                      {dupInfo.filter((d) => d.filas).map((d, k) => (
+                        <div key={k}>
+                          • {d.cedula}{d.nombre ? ` · ${d.nombre}` : ''} — {d.loteNombre}, filas {d.filas.join(' y ')}{d.choque ? ` — ${d.textoChoque}` : ''}
+                        </div>
+                      ))}
+                      <button className="btn" style={{ marginTop: 6 }} onClick={() => setDupBanner(false)}>Entendido</button>
+                    </div>
+                  )}
+                  {archivosMsg && (
+                    <div style={{ marginTop: 10, color: archivosMsg.tipo === 'ok' ? C.good : C.warn, fontSize: 13 }}>
+                      {archivosMsg.lineas.map((t, k) => <div key={k}>{t}</div>)}
+                    </div>
+                  )}
                 </div>
 
                 {/* Pegar varias a la vez */}
@@ -519,7 +667,15 @@ export default function MedidasCambio() {
                     Borde azul punteado = lo llenó el sistema solo. Puedes cambiarlo.
                   </div>
                 )}
-                <button className="btn" style={{ marginLeft: 'auto' }} onClick={onVaciarLote} disabled={!medidas.length}>
+                {sel.size > 0 && (
+                  <>
+                    <button className="btn" style={{ marginLeft: 'auto', borderColor: C.crit, color: C.crit }} onClick={onQuitarSeleccion}>
+                      Quitar seleccionadas ({sel.size})
+                    </button>
+                    <button className="btn" onClick={() => { setSel(new Set()); setUltimoSel(null) }}>Limpiar selección</button>
+                  </>
+                )}
+                <button className="btn" style={sel.size > 0 ? undefined : { marginLeft: 'auto' }} onClick={onVaciarLote} disabled={!medidas.length}>
                   Vaciar lote
                 </button>
                 <button className="btn btn-primary" onClick={descargar} disabled={!medidas.length}>
@@ -529,96 +685,113 @@ export default function MedidasCambio() {
 
               {/* Tabla */}
               <datalist id="mc-motivos">{motivosLista.map((x) => <option key={x} value={x} />)}</datalist>
-              <div className="card" style={{ padding: 8, overflowX: 'auto' }}>
-                <table style={{ borderCollapse: 'collapse', minWidth: 2100 }}>
-                  <thead>
-                    <tr>
-                      <th style={th}>#</th>
-                      <th style={th}>REGIÓN</th><th style={th}>CÉDULA</th><th style={th}>NOMBRE</th>
-                      <th style={th}>No. PERSONAL</th><th style={th}>No. POSICIÓN</th><th style={th}>POSICIÓN</th>
-                      <th style={th}>CENTRO DE OPERACIÓN ACTUAL</th>
-                      <th style={th}>STATUS VACANTE</th><th style={th}>No. POSICIÓN 2</th><th style={th}>OBS. POSICIÓN</th>
-                      <th style={th}>POSICIÓN NUEVA</th><th style={th}>VIGENCIA POSICIÓN</th>
-                      <th style={th}>CENTRO DE OPERACIÓN NUEVO</th><th style={th}>CIUDAD</th>
-                      <th style={th}>MOTIVO DE MEDIDA</th><th style={th}>OBSERVACIÓN</th>
-                      <th style={th}>ALERTAS</th><th style={th}></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {medidas.map((m, i) => {
-                      const al = alertas.get(m.id) || []
-                      const borde = al.some((a) => a.nivel === 'error') ? C.crit : al.length ? C.warn : 'transparent'
-                      const esAuto = (k) => autoSet.has(`${m.id}:${k}`)
-                      const marcaAuto = { border: `1px dashed ${C.accent}`, background: 'rgba(107,139,255,.10)' }
-                      const campo = (k, ancho, extra = {}) => (
-                        <td style={{ ...td, minWidth: ancho }}>
+              {medidas.length > 0 && (
+                <label style={{ display: 'inline-flex', gap: 8, alignItems: 'center', margin: '0 0 8px', fontSize: 13, color: C.muted, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={sel.size === medidas.length}
+                    ref={(el) => { if (el) el.indeterminate = sel.size > 0 && sel.size < medidas.length }}
+                    onChange={marcarTodas} />
+                  Marcar todas
+                </label>
+              )}
+              <div style={{ display: 'grid', gap: 10 }}>
+                {medidas.map((m, i) => {
+                  const al = alertas.get(m.id) || []
+                  const borde = al.some((a) => a.nivel === 'error') ? C.crit : al.length ? C.warn : C.line
+                  const esAuto = (k) => autoSet.has(`${m.id}:${k}`)
+                  const marcaAuto = { border: `1px dashed ${C.accent}`, background: 'rgba(107,139,255,.10)' }
+                  const lab = { display: 'block', fontSize: 10, letterSpacing: '.04em', color: C.muted, margin: '0 0 2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }
+                  // Cada campo ocupa `span` de 12 columnas: todo se ve sin mover la pantalla.
+                  const campo = (k, titulo, span, extra = {}) => (
+                    <div style={{ gridColumn: `span ${span}`, minWidth: 0 }}>
+                      <span style={lab}>{titulo}</span>
+                      <input
+                        title={esAuto(k) ? 'Lo llenó el sistema solo. Puedes cambiarlo.' : (m[k] ?? '')}
+                        style={{ ...inp, ...extra, ...(esAuto(k) ? marcaAuto : null) }} value={m[k] ?? ''}
+                        onChange={(e) => editar(m.id, k, e.target.value)}
+                        onBlur={(e) => guardarCampo(m, k, e.target.value)}
+                      />
+                    </div>
+                  )
+                  return (
+                    <div key={m.id} className="card" style={{
+                      padding: '10px 12px', borderLeft: `4px solid ${borde}`,
+                      background: sel.has(m.id) ? 'rgba(255,123,114,.08)' : undefined,
+                    }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                        <input type="checkbox" title="Marcar (con Shift marcas un rango)" checked={sel.has(m.id)}
+                          onChange={() => {}} onClick={(e) => marcarFila(i, e.shiftKey)} />
+                        <span style={{ color: C.muted, fontSize: 12 }}>#{i + 1}</span>
+                        <b>{m.cedula}</b>
+                        <span style={{ color: C.muted, fontSize: 13, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>{m.nombre}</span>
+                        <button className="btn" title="Quitar del lote" onClick={() => quitar(m)}>✕</button>
+                      </div>
+
+                      {/* Situación actual */}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: 8, marginBottom: 8 }}>
+                        {campo('region', 'REGIÓN', 1, { color: C.muted })}
+                        {campo('nombre', 'NOMBRE', 3, { color: C.muted })}
+                        {campo('nro_personal', 'No. PERSONAL', 1, { color: C.muted })}
+                        {campo('nro_posicion', 'No. POSICIÓN', 1, { color: C.muted })}
+                        {campo('posicion', 'POSICIÓN ACTUAL', 3, { color: C.muted })}
+                        {campo('centro_actual', 'CENTRO DE OPERACIÓN ACTUAL', 3, { color: C.muted })}
+                      </div>
+
+                      {/* Cambio */}
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: 8, marginBottom: 8 }}>
+                        <div style={{ gridColumn: 'span 2', minWidth: 0 }}>
+                          <span style={lab}>STATUS VACANTE</span>
+                          <select
+                            title={esAuto('status_vacante') ? 'Lo llenó el sistema solo. Puedes cambiarlo.' : undefined}
+                            style={{ ...inp, ...(esAuto('status_vacante') ? marcaAuto : null) }} value={m.status_vacante ?? ''}
+                            onChange={(e) => { editar(m.id, 'status_vacante', e.target.value); guardarCampo(m, 'status_vacante', e.target.value) }}
+                          >
+                            <option value="">—</option>
+                            {m.status_vacante && !STATUS_OPCIONES.includes(m.status_vacante) && <option value={m.status_vacante}>{m.status_vacante}</option>}
+                            {STATUS_OPCIONES.map((s) => <option key={s} value={s}>{s}</option>)}
+                          </select>
+                        </div>
+                        <div style={{ gridColumn: 'span 1', minWidth: 0 }}>
+                          <span style={lab}>No. POSICIÓN 2</span>
                           <input
-                            title={esAuto(k) ? 'Lo llenó el sistema solo. Puedes cambiarlo.' : undefined}
-                            style={{ ...inp, ...extra, ...(esAuto(k) ? marcaAuto : null) }} value={m[k] ?? ''}
-                            onChange={(e) => editar(m.id, k, e.target.value)}
-                            onBlur={(e) => guardarCampo(m, k, e.target.value)}
+                            style={{ ...inp, fontWeight: 600 }} value={m.nro_posicion_2 ?? ''}
+                            onChange={(e) => editar(m.id, 'nro_posicion_2', e.target.value)}
+                            onBlur={(e) => guardarPos2(m, e.target.value)}
                           />
-                        </td>
-                      )
-                      return (
-                        <tr key={m.id} style={{ borderLeft: `3px solid ${borde}`, borderTop: `1px solid ${C.line}` }}>
-                          <td style={{ ...td, color: C.muted }}>{i + 1}</td>
-                          {campo('region', 90, { color: C.muted })}
-                          <td style={{ ...td, minWidth: 110, fontWeight: 600 }}>{m.cedula}</td>
-                          {campo('nombre', 260, { color: C.muted })}
-                          {campo('nro_personal', 80, { color: C.muted })}
-                          {campo('nro_posicion', 90, { color: C.muted })}
-                          {campo('posicion', 210, { color: C.muted })}
-                          {campo('centro_actual', 260, { color: C.muted })}
-                          <td style={{ ...td, minWidth: 140 }}>
-                            <select
-                              title={esAuto('status_vacante') ? 'Lo llenó el sistema solo. Puedes cambiarlo.' : undefined}
-                              style={{ ...inp, ...(esAuto('status_vacante') ? marcaAuto : null) }} value={m.status_vacante ?? ''}
-                              onChange={(e) => { editar(m.id, 'status_vacante', e.target.value); guardarCampo(m, 'status_vacante', e.target.value) }}
-                            >
-                              <option value="">—</option>
-                              {m.status_vacante && !STATUS_OPCIONES.includes(m.status_vacante) && <option value={m.status_vacante}>{m.status_vacante}</option>}
-                              {STATUS_OPCIONES.map((s) => <option key={s} value={s}>{s}</option>)}
-                            </select>
-                          </td>
-                          <td style={{ ...td, minWidth: 110 }}>
-                            <input
-                              style={inp} value={m.nro_posicion_2 ?? ''}
-                              onChange={(e) => editar(m.id, 'nro_posicion_2', e.target.value)}
-                              onBlur={(e) => guardarPos2(m, e.target.value)}
-                            />
-                          </td>
-                          {campo('obs_posicion', 130)}
-                          {campo('posicion_nueva', 210)}
-                          {campo('vigencia_posicion', 140)}
-                          {campo('centro_nuevo', 260)}
-                          {campo('ciudad', 110)}
-                          <td style={{ ...td, minWidth: 230 }}>
-                            <input
-                              style={inp} list="mc-motivos" value={m.motivo ?? ''}
-                              onChange={(e) => editar(m.id, 'motivo', e.target.value)}
-                              onBlur={(e) => guardarCampo(m, 'motivo', e.target.value)}
-                            />
-                          </td>
-                          {campo('observacion', 260)}
-                          <td style={{ ...td, minWidth: 280 }}>
-                            {al.map((a, k) => (
-                              <div key={k} style={{ color: a.nivel === 'error' ? C.crit : C.warn, fontSize: 12, marginBottom: 3 }}>
-                                {a.nivel === 'error' ? '● ' : '○ '}{a.msg}
-                              </div>
-                            ))}
-                          </td>
-                          <td style={td}>
-                            <button className="btn" title="Quitar del lote" onClick={() => quitar(m)}>✕</button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                    {!medidas.length && (
-                      <tr><td colSpan={19} style={{ ...td, padding: 18, color: C.muted }}>Aún no hay personas en este lote. Digita una cédula arriba.</td></tr>
-                    )}
-                  </tbody>
-                </table>
+                        </div>
+                        {campo('obs_posicion', 'OBS. POSICIÓN', 1)}
+                        {campo('posicion_nueva', 'POSICIÓN NUEVA', 3)}
+                        {campo('vigencia_posicion', 'VIGENCIA', 1)}
+                        {campo('centro_nuevo', 'CENTRO DE OPERACIÓN NUEVO', 3)}
+                        {campo('ciudad', 'CIUDAD', 1)}
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(12, minmax(0, 1fr))', gap: 8 }}>
+                        <div style={{ gridColumn: 'span 4', minWidth: 0 }}>
+                          <span style={lab}>MOTIVO DE MEDIDA</span>
+                          <input
+                            style={inp} list="mc-motivos" value={m.motivo ?? ''}
+                            onChange={(e) => editar(m.id, 'motivo', e.target.value)}
+                            onBlur={(e) => guardarCampo(m, 'motivo', e.target.value)}
+                          />
+                        </div>
+                        {campo('observacion', 'OBSERVACIÓN', 8)}
+                      </div>
+
+                      {al.length > 0 && (
+                        <div style={{ marginTop: 8, paddingTop: 8, borderTop: `1px solid ${C.line}` }}>
+                          {al.map((a, k) => (
+                            <div key={k} style={{ color: a.nivel === 'error' ? C.crit : C.warn, fontSize: 12, marginBottom: 2 }}>
+                              {a.nivel === 'error' ? '● ' : '○ '}{a.msg}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+                {!medidas.length && (
+                  <div className="card" style={{ padding: 18, color: C.muted }}>Aún no hay personas en este lote. Digita una cédula arriba.</div>
+                )}
               </div>
             </>
           )}
